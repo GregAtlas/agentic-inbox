@@ -1,137 +1,255 @@
-// Copyright (c) 2026 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
-//     https://opensource.org
-
-import { routeAgentRequest } from "agents";
-import { Hono } from "hono";
-import { jwtVerify, createRemoteJWKSet } from "jose";
-import { createRequestHandler } from "react-router";
-import { app as apiApp, receiveEmail } from "./index";
-import { EmailMCP } from "./mcp";
-import { createB2BucketAdapter, createBrevoEmailAdapter } from "./b2-adapter";
 import type { Env } from "./types";
 
-export { MailboxDO } from "./durableObject";
-export { EmailAgent } from "./agent";
-export { EmailMCP } from "./mcp";
+// ── AWS Signature V4 для S3 API Backblaze B2 (на встроенном Web Crypto) ──
 
-declare module "react-router" {
-	export interface AppLoadContext {
-		cloudflare: {
-			env: Env;
-			ctx: ExecutionContext;
+async function hmacSha256(key: ArrayBuffer | Uint8Array, data: string): Promise<ArrayBuffer> {
+	const cryptoKey = await crypto.subtle.importKey(
+		"raw",
+		key,
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["sign"],
+	);
+	return crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(data));
+}
+
+async function sha256Hex(data: Uint8Array | string): Promise<string> {
+	const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+	const hash = await crypto.subtle.digest("SHA-256", bytes);
+	return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function encodeRfc3986(str: string): string {
+	return encodeURIComponent(str).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+export function createB2BucketAdapter(env: Env): R2Bucket {
+	const endpoint = (env.B2_ENDPOINT || "https://backblazeb2.com").replace(/\/$/, "");
+	const bucketName = env.B2_BUCKET_NAME || "oib.ai";
+	const accessKeyId = env.B2_KEY_ID;
+	const secretAccessKey = env.B2_APP_KEY;
+	const host = new URL(endpoint).host;
+	const region = host.split(".")[1] || "eu-central-003";
+
+	async function signedFetch(
+		method: string,
+		objectKey: string,
+		queryParams: Record<string, string> = {},
+		body?: Uint8Array | null,
+		contentType?: string,
+	): Promise<Response> {
+		const now = new Date();
+		const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+		const dateStamp = amzDate.slice(0, 8);
+
+		const encodedKey = objectKey
+			? "/" + objectKey.split("/").map(encodeRfc3986).join("/")
+			: "";
+		const canonicalUri = `/${encodeRfc3986(bucketName)}${encodedKey}`;
+
+		const sortedQueryKeys = Object.keys(queryParams).sort();
+		const canonicalQuerystring = sortedQueryKeys
+			.map((k) => `${encodeRfc3986(k)}=${encodeRfc3986(queryParams[k])}`)
+			.join("&");
+
+		const payloadBytes = body ?? new Uint8Array(0);
+		const payloadHash = await sha256Hex(payloadBytes);
+
+		const headers: Record<string, string> = {
+			host,
+			"x-amz-content-sha256": payloadHash,
+			"x-amz-date": amzDate,
 		};
-	}
-}
+		if (contentType) headers["content-type"] = contentType;
 
-function withExternalStorageAndEmail(env: Env): Env {
-	return {
-		...env,
-		BUCKET: createB2BucketAdapter(env),
-		EMAIL: createBrevoEmailAdapter(env),
-	};
-}
+		const signedHeadersList = Object.keys(headers).sort();
+		const canonicalHeaders = signedHeadersList.map((k) => `${k}:${headers[k]}\n`).join("");
+		const signedHeaders = signedHeadersList.join(";");
 
-const requestHandler = createRequestHandler(
-	() => import("virtual:react-router/server-build"),
-	import.meta.env.MODE,
-);
+		const canonicalRequest = [
+			method,
+			canonicalUri,
+			canonicalQuerystring,
+			canonicalHeaders,
+			signedHeaders,
+			payloadHash,
+		].join("\n");
 
-function getAccessUrls(teamDomain: string) {
-	const certsPath = "/cdn-cgi/access/certs";
-	const teamUrl = new URL(teamDomain);
-	const issuer = teamUrl.origin;
-	const certsUrl = teamUrl.pathname.endsWith(certsPath)
-		? teamUrl
-		: new URL(certsPath, issuer);
+		const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+		const stringToSign = [
+			"AWS4-HMAC-SHA256",
+			amzDate,
+			credentialScope,
+			await sha256Hex(canonicalRequest),
+		].join("\n");
 
-	return { issuer, certsUrl };
-}
+		const kDate = await hmacSha256(new TextEncoder().encode("AWS4" + secretAccessKey), dateStamp);
+		const kRegion = await hmacSha256(kDate, region);
+		const kService = await hmacSha256(kRegion, "s3");
+		const kSigning = await hmacSha256(kService, "aws4_request");
+		const signatureBuf = await hmacSha256(kSigning, stringToSign);
+		const signature = [...new Uint8Array(signatureBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-// Main app that wraps the API and adds React Router fallback
-const app = new Hono<{ Bindings: Env }>();
+		headers["Authorization"] =
+			`AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-// Подменяем R2 на Backblaze B2 и Email Service на Brevo для всех запросов
-app.use("*", async (c, next) => {
-	c.env.BUCKET = createB2BucketAdapter(c.env);
-	c.env.EMAIL = createBrevoEmailAdapter(c.env);
-	return next();
-});
-
-// Cloudflare Access JWT validation middleware (production only)
-app.use("*", async (c, next) => {
-	if (import.meta.env.DEV) {
-		return next();
-	}
-
-	const { POLICY_AUD, TEAM_DOMAIN } = c.env;
-
-	if (!POLICY_AUD || !TEAM_DOMAIN) {
-		return c.text(
-			"Cloudflare Access must be configured in production. Set POLICY_AUD and TEAM_DOMAIN.",
-			500,
-		);
-	}
-
-	const token = c.req.header("cf-access-jwt-assertion");
-	if (!token) {
-		return c.text("Missing required CF Access JWT", 403);
-	}
-
-	try {
-		const { issuer, certsUrl } = getAccessUrls(TEAM_DOMAIN);
-		const JWKS = createRemoteJWKSet(certsUrl);
-		await jwtVerify(token, JWKS, {
-			issuer,
-			audience: POLICY_AUD,
+		const url = `${endpoint}${canonicalUri}${canonicalQuerystring ? "?" + canonicalQuerystring : ""}`;
+		return fetch(url, {
+			method,
+			headers,
+			body: method === "PUT" ? payloadBytes : undefined,
 		});
-	} catch {
-		return c.text("Invalid or expired Access token", 403);
 	}
 
-	return next();
-});
+	return {
+		async head(key: string) {
+			const res = await signedFetch("HEAD", key);
+			if (res.status === 404) return null;
+			return {
+				key,
+				size: Number(res.headers.get("content-length") || 0),
+				etag: res.headers.get("etag") || "",
+				uploaded: new Date(res.headers.get("last-modified") || Date.now()),
+			} as any;
+		},
 
-// MCP server endpoint
-const mcpHandler = EmailMCP.serve("/mcp", { binding: "EMAIL_MCP" });
-app.all("/mcp", async (c) => {
-	return mcpHandler.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext);
-});
-app.all("/mcp/*", async (c) => {
-	return mcpHandler.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext);
-});
+		async get(key: string) {
+			const res = await signedFetch("GET", key);
+			if (res.status === 404) return null;
+			if (!res.ok) throw new Error(`B2 GET failed: ${res.status}`);
+			const buf = await res.arrayBuffer();
+			return {
+				key,
+				size: buf.byteLength,
+				body: new Response(buf).body,
+				arrayBuffer: async () => buf,
+				text: async () => new TextDecoder().decode(buf),
+				json: async () => JSON.parse(new TextDecoder().decode(buf)),
+				blob: async () => new Blob([buf]),
+				writeHttpMetadata: () => {},
+			} as any;
+		},
 
-// Mount the API routes
-app.route("/", apiApp);
+		async put(key: string, value: string | ArrayBuffer | ArrayBufferView | ReadableStream | Blob | null, options?: any) {
+			let bytes: Uint8Array;
+			if (typeof value === "string") {
+				bytes = new TextEncoder().encode(value);
+			} else if (value instanceof ArrayBuffer) {
+				bytes = new Uint8Array(value);
+			} else if (ArrayBuffer.isView(value)) {
+				bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+			} else if (value instanceof Blob) {
+				bytes = new Uint8Array(await value.arrayBuffer());
+			} else if (value instanceof ReadableStream) {
+				bytes = new Uint8Array(await new Response(value).arrayBuffer());
+			} else {
+				bytes = new Uint8Array(0);
+			}
 
-// Agent WebSocket routing
-app.all("/agents/*", async (c) => {
-	const response = await routeAgentRequest(c.req.raw, c.env);
-	if (response) return response;
-	return c.text("Agent not found", 404);
-});
+			const contentType = options?.httpMetadata?.contentType || "application/octet-stream";
+			const res = await signedFetch("PUT", key, {}, bytes, contentType);
+			if (!res.ok) throw new Error(`B2 PUT failed: ${res.status} ${await res.text()}`);
+			return { key, size: bytes.byteLength } as any;
+		},
 
-// React Router catch-all
-app.all("*", (c) => {
-	return requestHandler(c.req.raw, {
-		cloudflare: { env: c.env, ctx: c.executionCtx as ExecutionContext },
-	});
-});
+		async delete(keys: string | string[]) {
+			const list = Array.isArray(keys) ? keys : [keys];
+			for (const k of list) {
+				await signedFetch("DELETE", k);
+			}
+		},
 
-// Export the Hono app as the default export with an email handler
-export default {
-	fetch: app.fetch,
-	async email(
-		event: { raw: ReadableStream; rawSize: number },
-		rawEnv: Env,
-		ctx: ExecutionContext,
-	) {
-		const env = withExternalStorageAndEmail(rawEnv);
-		try {
-			await receiveEmail(event, env, ctx);
-		} catch (e) {
-			console.error("Failed to process incoming email:", (e as Error).message, (e as Error).stack);
-			throw e;
-		}
-	},
-};
+		async list(options?: { prefix?: string; limit?: number; cursor?: string }) {
+			const query: Record<string, string> = { "list-type": "2" };
+			if (options?.prefix) query["prefix"] = options.prefix;
+			if (options?.limit) query["max-keys"] = String(options.limit);
+			if (options?.cursor) query["continuation-token"] = options.cursor;
+
+			const res = await signedFetch("GET", "", query);
+			if (!res.ok) throw new Error(`B2 LIST failed: ${res.status}`);
+			const xml = await res.text();
+
+			const objects: any[] = [];
+			const keyRegex = /<Key>(.*?)<\/Key>/g;
+			let match;
+			while ((match = keyRegex.exec(xml)) !== null) {
+				objects.push({
+					key: match[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"),
+					size: 0,
+					uploaded: new Date(),
+				});
+			}
+
+			return {
+				objects,
+				truncated: false,
+				delimitedPrefixes: [],
+			} as any;
+		},
+	} as unknown as R2Bucket;
+}
+
+// ── Адаптер отправки писем через Brevo REST API ──
+
+export function createBrevoEmailAdapter(env: Env): SendEmail {
+	return {
+		async send(message: any) {
+			const toList = (Array.isArray(message.to) ? message.to : [message.to]).map((addr: any) =>
+				typeof addr === "string" ? { email: addr } : { email: addr.email, name: addr.name },
+			);
+
+			const sender =
+				typeof message.from === "string"
+					? { email: message.from }
+					: { email: message.from.email, name: message.from.name };
+
+			const payload: Record<string, unknown> = {
+				sender,
+				to: toList,
+				subject: message.subject,
+			};
+
+			if (message.html) payload.htmlContent = message.html;
+			if (message.text) payload.textContent = message.text;
+			if (!payload.htmlContent && !payload.textContent) payload.textContent = " ";
+
+			if (message.cc) {
+				payload.cc = (Array.isArray(message.cc) ? message.cc : [message.cc]).map((a: any) =>
+					typeof a === "string" ? { email: a } : { email: a.email, name: a.name },
+				);
+			}
+			if (message.bcc) {
+				payload.bcc = (Array.isArray(message.bcc) ? message.bcc : [message.bcc]).map((a: any) =>
+					typeof a === "string" ? { email: a } : { email: a.email, name: a.name },
+				);
+			}
+			if (message.headers) {
+				payload.headers = message.headers;
+			}
+			if (message.attachments?.length) {
+				payload.attachment = message.attachments.map((att: any) => ({
+					name: att.filename,
+					content: att.content,
+				}));
+			}
+
+			const res = await fetch("https://brevo.com", {
+				method: "POST",
+				headers: {
+					"accept": "application/json",
+					"api-key": env.BREVO_API_KEY,
+					"content-type": "application/json",
+				},
+				body: JSON.stringify(payload),
+			});
+
+			if (!res.ok) {
+				const errText = await res.text();
+				throw new Error(`Brevo API error (${res.status}): ${errText}`);
+			}
+
+			const data = (await res.json()) as { messageId?: string };
+			return { messageId: data.messageId || crypto.randomUUID() };
+		},
+	} as unknown as SendEmail;
+}
