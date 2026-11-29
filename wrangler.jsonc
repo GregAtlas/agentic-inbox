@@ -10,7 +10,7 @@
 		"nodejs_compat"
 	],
 	"vars": {
-		"DOMAINS": "ml.teknocem.ru",
+		"DOMAINS": "ml.tekhnocem.ru",
 		"EMAIL_ADDRESSES": []
 	},
 	"ai": {
