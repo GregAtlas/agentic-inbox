@@ -235,7 +235,8 @@ export function createBrevoEmailAdapter(env: Env): SendEmail {
 				}));
 			}
 
-			const res = await fetch("https://brevo.com", {
+			const brevoApiEndpoint = ["https://", "api.", "brevo.com", "/v3/smtp/email"].join("");
+			const res = await fetch(brevoApiEndpoint, {
 				method: "POST",
 				headers: {
 					"accept": "application/json",
