@@ -245,13 +245,24 @@ export function createBrevoEmailAdapter(env: Env): SendEmail {
 				body: JSON.stringify(payload),
 			});
 
+			const rawBody = await res.text();
 			if (!res.ok) {
-				const errText = await res.text();
-				throw new Error(`Brevo API error (${res.status}): ${errText}`);
+				console.error("BREVO SEND ERROR:", {
+					status: res.status,
+					sender,
+					to: toList,
+					body: rawBody.slice(0, 500),
+				});
+				throw new Error(`Brevo API error ${res.status}: ${rawBody.slice(0, 200)}`);
 			}
 
-			const data = (await res.json()) as { messageId?: string };
-			return { messageId: data.messageId || crypto.randomUUID() };
+			let data: any = {};
+			try {
+				data = rawBody ? JSON.parse(rawBody) : {};
+			} catch {
+				data = { raw: rawBody };
+			}
+			return { messageId: data.messageId || `brevo-${Date.now()}` };
 		},
 	} as unknown as SendEmail;
 }
