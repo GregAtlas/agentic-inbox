@@ -10,6 +10,7 @@
 		"nodejs_compat"
 	],
 	"vars": {
+		"B2_ENDPOINT": "https://backblazeb2.com",
 		"DOMAINS": "ml.tekhnocem.ru",
 		"EMAIL_ADDRESSES": []
 	},
