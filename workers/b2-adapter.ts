@@ -24,10 +24,11 @@ function encodeRfc3986(str: string): string {
 }
 
 export function createB2BucketAdapter(env: Env): R2Bucket {
-	const endpoint = (env.B2_ENDPOINT || "https://backblazeb2.com").replace(/\/$/, "");
-	const bucketName = env.B2_BUCKET_NAME || "oib.ai";
-	const accessKeyId = env.B2_KEY_ID;
-	const secretAccessKey = env.B2_APP_KEY;
+	const rawEndpoint = (env.B2_ENDPOINT || "https://backblazeb2.com").trim().replace(/\/$/, "");
+	const endpoint = rawEndpoint.startsWith("http") ? rawEndpoint : `https://${rawEndpoint}`;
+	const bucketName = (env.B2_BUCKET_NAME || "oib.ai").trim();
+	const accessKeyId = (env.B2_KEY_ID || "").trim();
+	const secretAccessKey = (env.B2_APP_KEY || "").trim();
 	const host = new URL(endpoint).host;
 	const region = host.split(".")[1] || "eu-central-003";
 
@@ -105,6 +106,7 @@ export function createB2BucketAdapter(env: Env): R2Bucket {
 		async head(key: string) {
 			const res = await signedFetch("HEAD", key);
 			if (res.status === 404) return null;
+			if (!res.ok) throw new Error(`B2 HEAD failed: ${res.status}`);
 			return {
 				key,
 				size: Number(res.headers.get("content-length") || 0),
@@ -237,7 +239,7 @@ export function createBrevoEmailAdapter(env: Env): SendEmail {
 				method: "POST",
 				headers: {
 					"accept": "application/json",
-					"api-key": env.BREVO_API_KEY,
+					"api-key": (env.BREVO_API_KEY || "").trim(),
 					"content-type": "application/json",
 				},
 				body: JSON.stringify(payload),
