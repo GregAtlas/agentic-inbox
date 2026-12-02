@@ -317,9 +317,10 @@ Email details:
 Email body:
 ${emailBody || "(could not pre-read — use get_email to read it)"}`;
 if (threadContext) {
-autoPrompt += \n\nFull thread history (${emailData.threadId}):\n${threadContext};
+	autoPrompt += "\n\nFull thread history (" + emailData.threadId + "):\n" + threadContext;
 }
-autoPrompt += \n\nBased on the email content above, draft a reply using draft_reply.;
+
+autoPrompt += "\n\nBased on the email content above, draft a reply using draft_reply.";
 const messages = [
 {
 role: "user" as const,
