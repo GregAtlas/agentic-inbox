@@ -273,7 +273,6 @@ export class EmailAgent extends AIChatAgent<any> {
 		subject: string;
 		threadId: string;
 	}) {
-Используйте код с осторожностью.
 const env = getAdaptedEnv(this.env);
 const workersai = createWorkersAI({ binding: env.AI });
 const tools = createEmailTools(env, emailData.mailboxId);
