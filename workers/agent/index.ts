@@ -301,7 +301,7 @@ return { id: e.id, sender: e.sender, recipient: e.recipient, subject: e.subject,
 );
 fullThread.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 threadContext = fullThread
-.map((e) => [${e.date}] ${e.sender} → ${e.recipient} (${e.folder_id}): ${e.body_text.substring(0, 500)})
+.map((e) => "[" + e.date + "] " + e.sender + " -> " + e.recipient + " (" + e.folder_id + "): " + e.body_text.substring(0, 500))
 .join("\n\n");
 }
 } catch (e) {
