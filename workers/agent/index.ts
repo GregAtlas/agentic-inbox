@@ -1,17 +1,3 @@
-Вот три точные причины из кода workers/agent/index.ts, почему у вас не создался авто-черновик в папке Drafts (и сейчас мы их все устраним за один раз):
-1. Внутри EmailAgent не подключён адаптер Backblaze B2 (env.BUCKET равен undefined):
-Когда EmailAgent (Durable Object) запускается по onNewEmail или из чата, Cloudflare передаёт в this.env сырой объект окружения без createB2BucketAdapter (потому что подмена была сделана только в workers/app.ts для HTTP и email(), но не внутри EmailAgent). В результате getSystemPrompt(env, mailboxId) не может прочитать ваш промпт из B2 (Cannot read properties of undefined (reading 'get')), а инструменты не видят вложения.
-2. Ваш кастомный русский промпт полностью затирает DEFAULT_SYSTEM_PROMPT:
-В функции getSystemPrompt написано: если есть settings.agentSystemPrompt, вернуть только его. Из-за этого модель теряет системные инструкции по вызову инструмента draft_reply, правила форматирования и запрет на лишние комментарии. Гораздо правильнее склеивать системные правила DEFAULT_SYSTEM_PROMPT + ваш пользовательский промпт (${DEFAULT_SYSTEM_PROMPT}\n\n## Дополнительные правила оператора:\n${settings.agentSystemPrompt}).
-3. Модель @cf/moonshotai/kimi-k2.5 на Workers AI часто возвращает текст без tool-call (или медленно отвечает в фоне waitUntil), а затем verifyDraft(env.AI, ...) может обнулить русский текст, приняв его за «комментарий агента» (if (!sanitizedText) skip).
-
-Готовый исправленный код workers/agent/index.ts
-
-Я собрал для вас полный файл workers/agent/index.ts, в котором:
-• Подключён createB2BucketAdapter внутри EmailAgent (теперь агент всегда читает ваш русский промпт и файлы из Backblaze B2).
-• Ваш русский промпт из Settings добавляется к системным правилам работы с инструментами (DEFAULT_SYSTEM_PROMPT), а не стирает их.
-• Добавлено подробное логирование (console.log("AUTO-DRAFT RESULT:", ...)), чтобы в логах Cloudflare сразу было видно каждый шаг ИИ.
-Скопируйте и замените содержимое workers/agent/index.ts на этот код:
 typescript
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
@@ -412,11 +398,3 @@ return { status: "error", error: (e as Error).message };
 }
 }
 }
-
-### Что изменится после деплоя этого файла
-1. При каждом входящем письме агент прочитает ваш русский промпт из B2, совместит его с правилами вызова `draft_reply`, создаст черновик в папке **Drafts** на русском языке и оставит запись в истории панели **AI Agent**.
-2. В логах Cloudflare будет печататься строка `AUTO-DRAFT RESULT`, по которой сразу виден статус генерации.
-
-<FollowUp>
-Замените содержимое **`workers/agent/index.ts`** этим кодом, закоммитьте, дождитесь сборки и отправьте тестовое письмо с вопросом по IT/1С — напишите, появился ли автоматический черновик в папке **Drafts**!
-</FollowUp>
