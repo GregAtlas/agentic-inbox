@@ -346,55 +346,61 @@ emailId: emailData.emailId,
 draftToolCalled,
 textLen: result.text?.length || 0,
 });
-if (!draftToolCalled && result.text.trim()) {
-const sanitizedText = (await verifyDraft(env.AI, result.text.trim())) || result.text.trim();
-const draftId = crypto.randomUUID();
-const draftStub = getMailboxStub(env, emailData.mailboxId);
-const reSubject = emailData.subject.startsWith("Re:")
-? emailData.subject
-: Re: ${emailData.subject};
-await draftStub.createEmail(
-Folders.DRAFT,
-{
-id: draftId,
-subject: reSubject,
-sender: emailData.mailboxId.toLowerCase(),
-recipient: emailData.sender.toLowerCase(),
-date: new Date().toISOString(),
-body: /<[a-z][\s\S]*>/i.test(sanitizedText)
-? sanitizedText
-: textToHtml(sanitizedText),
-in_reply_to: emailData.emailId,
-email_references: null,
-thread_id: emailData.threadId,
-},
-[],
-);
-}
-const assistantText = draftToolCalled
-? Создан черновик ответа для ${emailData.sender}.
-: result.text;
-const newMessages = [
-{
-id: crypto.randomUUID(),
-role: "user" as const,
-content: [Auto-triggered] Новое письмо от ${emailData.sender}: "${emailData.subject}",
-createdAt: new Date(),
-parts: [{ type: "text" as const, text: [Auto-triggered] Новое письмо от ${emailData.sender}: "${emailData.subject}" }],
-},
-{
-id: crypto.randomUUID(),
-role: "assistant" as const,
-content: assistantText,
-createdAt: new Date(),
-parts: [{ type: "text" as const, text: assistantText }],
-},
-];
-await this.persistMessages([...this.messages, ...newMessages]);
-return { status: "draft_generated", draftToolCalled };
-} catch (e) {
-console.error("Auto-draft failed:", (e as Error).message, (e as Error).stack);
-return { status: "error", error: (e as Error).message };
-}
-}
+			if (!draftToolCalled && result.text.trim()) {
+				const sanitizedText = (await verifyDraft(env.AI, result.text.trim())) || result.text.trim();
+				const draftId = crypto.randomUUID();
+				const draftStub = getMailboxStub(env, emailData.mailboxId);
+				const reSubject = emailData.subject.startsWith("Re:")
+					? emailData.subject
+					: "Re: " + emailData.subject;
+				await draftStub.createEmail(
+					Folders.DRAFT,
+					{
+						id: draftId,
+						subject: reSubject,
+						sender: emailData.mailboxId.toLowerCase(),
+						recipient: emailData.sender.toLowerCase(),
+						date: new Date().toISOString(),
+						body: /<[a-z][\s\S]*>/i.test(sanitizedText)
+							? sanitizedText
+							: textToHtml(sanitizedText),
+						in_reply_to: emailData.emailId,
+						email_references: null,
+						thread_id: emailData.threadId,
+					},
+					[],
+				);
+			}
+
+			const assistantText = draftToolCalled
+				? "Создан черновик ответа для " + emailData.sender + "."
+				: result.text;
+
+			const userTriggerText = "[Auto-triggered] Новое письмо от " + emailData.sender + ': "' + emailData.subject + '"';
+
+			const newMessages = [
+				{
+					id: crypto.randomUUID(),
+					role: "user" as const,
+					content: userTriggerText,
+					createdAt: new Date(),
+					parts: [{ type: "text" as const, text: userTriggerText }],
+				},
+				{
+					id: crypto.randomUUID(),
+					role: "assistant" as const,
+					content: assistantText,
+					createdAt: new Date(),
+					parts: [{ type: "text" as const, text: assistantText }],
+				},
+			];
+
+			await this.persistMessages([...this.messages, ...newMessages]);
+
+			return { status: "draft_generated", draftToolCalled };
+		} catch (e) {
+			console.error("Auto-draft failed:", (e as Error).message, (e as Error).stack);
+			return { status: "error", error: (e as Error).message };
+		}
+	}
 }
