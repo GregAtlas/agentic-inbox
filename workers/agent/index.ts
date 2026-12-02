@@ -213,11 +213,15 @@ export class EmailAgent extends AIChatAgent<any> {
 		const result = streamText({
 			model: workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
 			system: systemPrompt,
-			messages: await convertToModelMessages(this.messages),
+			messages: await convertToModelMessages(this.messages.slice(-6)),
 			tools,
-			stopWhen: stepCountIs(5),
+			stopWhen: stepCountIs(4),
 			onFinish,
+			onError: ({ error }) => {
+				console.error("CHAT AI ERROR:", error);
+			},
 		});
+
 
 		return result.toUIMessageStreamResponse();
 	}
