@@ -211,7 +211,7 @@ export class EmailAgent extends AIChatAgent<any> {
 		const systemPrompt = await getSystemPrompt(env, mailboxId);
 
 		const result = streamText({
-			model: workersai("@cf/google/gemma-4-26b-a4b-it"),
+			model: workersai("@cf/meta/llama-3.1-8b-instruct-fast"),
 			system: systemPrompt,
 			messages: await convertToModelMessages(this.messages.slice(-6)),
 			tools,
