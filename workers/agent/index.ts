@@ -292,13 +292,14 @@ async function runGroqAgentLoop(
 				"Content-Type": "application/json",
 			},
 			body: JSON.stringify({
-				model: "llama-3.1-8b-instant",
+				model: "openai/gpt-oss-120b",
 				messages,
 				tools: GROQ_TOOLS,
 				tool_choice: "auto",
 				temperature: 0.3,
 				max_tokens: 2048,
 			}),
+
 		});
 
 
