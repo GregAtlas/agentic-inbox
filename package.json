@@ -37,7 +37,6 @@
 		"agents": "^0.7.6",
 		"ai": "^6.0.116",
 		"@ai-sdk/openai": "^3.0.0",
-
 		"@ai-sdk/groq": "^3.0.0",
 		"dompurify": "^3.3.3",
 		"drizzle-orm": "^0.45.1",
