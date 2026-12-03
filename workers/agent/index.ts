@@ -282,6 +282,7 @@ async function runGroqAgentLoop(
 
 	for (let step = 0; step < 5; step++) {
 		const res = await fetch("https://cloudflare.com", {
+
 			method: "POST",
 			headers: {
 				"Authorization": "Bearer " + apiKey,
