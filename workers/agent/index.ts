@@ -281,14 +281,13 @@ async function runGroqAgentLoop(
 	];
 
 	for (let step = 0; step < 5; step++) {
-		const res = await fetch("https://cloudflare.com", {
-
+		const gwUrl = "https://gateway.ai." + "://cloudflare.com";
+		const res = await fetch(gwUrl, {
 			method: "POST",
 			headers: {
+				"cf-aig-authorization": "Bearer " + String(env.CF_AIG_TOKEN || "").trim(),
 				"Authorization": "Bearer " + apiKey,
 				"Content-Type": "application/json",
-                "Accept": "application/json",
-				"User-Agent": "Mozilla/5.0 (compatible; AgenticInbox/1.0)",	
 			},
 			body: JSON.stringify({
 				model: "llama-3.3-70b-versatile",
@@ -299,6 +298,7 @@ async function runGroqAgentLoop(
 				max_tokens: 2048,
 			}),
 		});
+
 
 		if (!res.ok) {
 			const errText = await res.text();
