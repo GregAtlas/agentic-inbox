@@ -7,7 +7,7 @@ import {
 	streamText,
 	generateText,
 	convertToModelMessages,
-	stepCountIs,import { createWorkersAI } from
+	stepCountIs,
 } from "ai";
 import { createWorkersAI } from "workers-ai-provider";
 import { createGroq } from "@ai-sdk/groq";
