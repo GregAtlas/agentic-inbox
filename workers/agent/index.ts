@@ -280,16 +280,15 @@ async function runGroqAgentLoop(
 		{ role: "user", content: userPrompt },
 	];
 
-	for (let step = 0; step < 5; step++) {
-		const gwHost = ["gateway", "ai", "cloudflare", "com"].join(".");
-		const gwPath = "/v1/3adc064baf81f2619079f41b1a3adc33/default/groq/openai/v1/chat/completions";
-		const gwUrl = "https://" + gwHost + gwPath;
-		const res = await fetch(gwUrl, {
+		for (let step = 0; step < 5; step++) {
+		const groqHost = ["api", "groq", "com"].join(".");
+		const groqUrl = "https://" + groqHost + "/openai/v1/chat/completions";
+		const res = await fetch(groqUrl, {
 			method: "POST",
 			headers: {
-				"cf-aig-authorization": "Bearer " + String(env.CF_AIG_TOKEN || "").trim(),
 				"Authorization": "Bearer " + apiKey,
 				"Content-Type": "application/json",
+				"User-Agent": "Mozilla/5.0",
 			},
 			body: JSON.stringify({
 				model: "openai/gpt-oss-120b",
@@ -299,9 +298,7 @@ async function runGroqAgentLoop(
 				temperature: 0.3,
 				max_tokens: 2048,
 			}),
-
 		});
-
 
 		if (!res.ok) {
 			const errText = await res.text();
