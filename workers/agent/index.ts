@@ -143,23 +143,34 @@ function createGroqLanguageModel(apiKey: string, modelId = "llama-3.3-70b-versat
 				});
 			}
 		}
-
 		const finishReason =
 			choice?.finish_reason === "tool_calls" || (message.tool_calls && message.tool_calls.length > 0)
 				? "tool-calls"
 				: "stop";
 
 		const usage = {
-			inputTokens: data.usage?.prompt_tokens ?? 0,
-			outputTokens: data.usage?.completion_tokens ?? 0,
-			totalTokens: data.usage?.total_tokens ?? 0,
+			inputTokens: {
+				total: data.usage?.prompt_tokens ?? 0,
+				noCache: data.usage?.prompt_tokens ?? 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+			},
+			outputTokens: {
+				total: data.usage?.completion_tokens ?? 0,
+				text: data.usage?.completion_tokens ?? 0,
+				reasoning: 0,
+			},
 		};
 
-		return { content, finishReason, usage };
+		return {
+			content,
+			finishReason: { unified: finishReason, raw: choice?.finish_reason || "stop" },
+			usage,
+		};
 	}
 
 	return {
-		specificationVersion: "v2",
+		specificationVersion: "v3",
 		provider: "groq",
 		modelId,
 		supportedUrls: {},
