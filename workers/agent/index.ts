@@ -286,6 +286,8 @@ async function runGroqAgentLoop(
 			headers: {
 				"Authorization": "Bearer " + apiKey,
 				"Content-Type": "application/json",
+                "Accept": "application/json",
+				"User-Agent": "Mozilla/5.0 (compatible; AgenticInbox/1.0)",	
 			},
 			body: JSON.stringify({
 				model: "llama-3.3-70b-versatile",
