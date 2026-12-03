@@ -7,9 +7,10 @@ import {
 	streamText,
 	generateText,
 	convertToModelMessages,
-	stepCountIs,
+	stepCountIs,import { createWorkersAI } from
 } from "ai";
 import { createWorkersAI } from "workers-ai-provider";
+import { createGroq } from "@ai-sdk/groq";
 import { z } from "zod";
 import type { EmailFull, EmailMetadata } from "../lib/schemas";
 import {
