@@ -234,8 +234,8 @@ export class EmailAgent extends AIChatAgent {
 			tools,
 			stopWhen: stepCountIs(5),
 			onFinish,
-			onError: ({ error }) => {
-				console.error("CHAT AI ERROR:", error);
+			onError: ({ error }: any) => {
+	            console.error("CHAT AI ERROR:", error?.message, error?.responseBody || JSON.stringify(error));
 			},
 		});
 
