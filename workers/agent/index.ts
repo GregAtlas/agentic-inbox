@@ -281,7 +281,9 @@ async function runGroqAgentLoop(
 	];
 
 	for (let step = 0; step < 5; step++) {
-		const gwUrl = "https://gateway.ai." + "://cloudflare.com";
+		const gwHost = ["gateway", "ai", "cloudflare", "com"].join(".");
+		const gwPath = "/v1/3adc064baf81f2619079f41b1a3adc33/default/groq/openai/v1/chat/completions";
+		const gwUrl = "https://" + gwHost + gwPath;
 		const res = await fetch(gwUrl, {
 			method: "POST",
 			headers: {
