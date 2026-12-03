@@ -281,7 +281,7 @@ async function runGroqAgentLoop(
 	];
 
 	for (let step = 0; step < 5; step++) {
-		const res = await fetch("https://groq.com", {
+		const res = await fetch("https://cloudflare.com", {
 			method: "POST",
 			headers: {
 				"Authorization": "Bearer " + apiKey,
@@ -370,22 +370,9 @@ function extractUserText(msg: any): string {
 }
 
 function buildUIStreamResponse(text: string): Response {
-	const encoder = new TextEncoder();
-	const lines = [
-		"0:" + JSON.stringify(text) + "\n",
-		"e:" + JSON.stringify({ finishReason: "stop", usage: { promptTokens: 0, completionTokens: 0 }, isContinued: false }) + "\n",
-		"d:" + JSON.stringify({ finishReason: "stop", usage: { promptTokens: 0, completionTokens: 0 } }) + "\n",
-	];
-	const stream = new ReadableStream({
-		start(controller) {
-			for (const line of lines) controller.enqueue(encoder.encode(line));
-			controller.close();
-		},
-	});
-	return new Response(stream, {
+	return new Response(text, {
 		headers: {
 			"Content-Type": "text/plain; charset=utf-8",
-			"x-vercel-ai-data-stream": "v1",
 		},
 	});
 }
