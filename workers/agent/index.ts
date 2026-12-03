@@ -295,10 +295,30 @@ function createEmailTools(env: Env, mailboxId: string) {
 				return toolGetEmail(env, mailboxId, emailId);
 			},
 		}),
-
 		get_thread: defineTool({
 			description:
-						draft_email: defineTool({
+				"Get all emails in a conversation thread. This is essential for understanding the full context of a conversation before drafting a response.",
+			parameters: z.object({
+				threadId: z.string().describe("The thread_id to retrieve all messages for."),
+			}),
+			execute: async ({ threadId }) => {
+				return toolGetThread(env, mailboxId, threadId);
+			},
+		}),
+
+		search_emails: defineTool({
+			description: "Search for emails matching a query across subject and body fields.",
+			parameters: z.object({
+				query: z.string().describe("Search query to match against subject and body"),
+				folder: z.string().optional().describe("Optional folder to restrict search to"),
+			}),
+			execute: async ({ query, folder }) => {
+				return toolSearchEmails(env, mailboxId, { query, folder });
+			},
+		}),
+
+		draft_email: defineTool({
+
 			description:
 				"Draft a new email (not a reply) and save it to the Drafts folder. Write the body as plain text — no HTML tags.",
 			parameters: z.object({
