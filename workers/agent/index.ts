@@ -212,16 +212,45 @@ async function executeToolCall(
 	draftedIds: Set<string>,
 ): Promise<unknown> {
 	switch (name) {
-		case "list_emails":
-			return toolListEmails(env, mailboxId, {
+		case "list_emails": {
+			const res: any = await toolListEmails(env, mailboxId, {
 				folder: args.folder || Folders.INBOX,
-				limit: Number(args.limit || 25),
+				limit: Math.min(Number(args.limit || 10), 12),
 				page: Number(args.page || 1),
 			});
-		case "get_email":
-			return toolGetEmail(env, mailboxId, String(args.emailId));
-		case "get_thread":
-			return toolGetThread(env, mailboxId, String(args.threadId));
+			const list = Array.isArray(res) ? res : Array.isArray(res?.emails) ? res.emails : [];
+			return list.map((e: any) => ({
+				id: e.id,
+				subject: e.subject,
+				sender: e.sender,
+				date: e.date,
+				is_read: e.is_read,
+				thread_id: e.thread_id,
+			}));
+		}
+		case "get_email": {
+			const email: any = await toolGetEmail(env, mailboxId, String(args.emailId));
+			if (!email) return { error: "Email not found" };
+			return {
+				id: email.id,
+				subject: email.subject,
+				sender: email.sender,
+				recipient: email.recipient,
+				date: email.date,
+				thread_id: email.thread_id,
+				body: stripHtmlToText(String(email.body || "")).substring(0, 1500),
+			};
+		}
+		case "get_thread": {
+			const thread: any = await toolGetThread(env, mailboxId, String(args.threadId));
+			if (!Array.isArray(thread)) return thread;
+			return thread.slice(-5).map((e: any) => ({
+				id: e.id,
+				sender: e.sender,
+				date: e.date,
+				body: stripHtmlToText(String(e.body || "")).substring(0, 1000),
+			}));
+		}
 		case "search_emails":
 			return toolSearchEmails(env, mailboxId, {
 				query: String(args.query || ""),
@@ -278,7 +307,7 @@ async function callOpenAICompatWithRetry(
 			tools: ZAI_TOOLS,
 			tool_choice: "auto",
 			temperature: 0.3,
-			max_tokens: 2048,
+			max_tokens: 1500,
 		};
 		if (isZai) {
 			body.thinking = { type: "disabled" };
@@ -346,9 +375,13 @@ async function runZaiAgentLoop(
 		if (groqKey) {
 			try {
 				data = await callOpenAICompatWithRetry(groqUrl, groqKey, "openai/gpt-oss-120b", messages, false);
-			} catch (e) {
-				errors.push("Groq: " + (e as Error).message);
-				console.warn("Groq failed, trying Gemini:", (e as Error).message);
+			} catch (e1) {
+				errors.push("Groq-120b: " + (e1 as Error).message);
+				try {
+					data = await callOpenAICompatWithRetry(groqUrl, groqKey, "llama-3.1-8b-instant", messages, false);
+				} catch (e2) {
+					errors.push("Groq-8b: " + (e2 as Error).message);
+				}
 			}
 		}
 
@@ -357,7 +390,6 @@ async function runZaiAgentLoop(
 				data = await callOpenAICompatWithRetry(geminiUrl, geminiKey, "gemini-2.5-flash", messages, false);
 			} catch (e) {
 				errors.push("Gemini: " + (e as Error).message);
-				console.warn("Gemini failed, trying Z.ai:", (e as Error).message);
 			}
 		}
 
@@ -423,6 +455,7 @@ async function runZaiAgentLoop(
 		draftToolCalled,
 	};
 }
+
 
 function extractUserText(msg: any): string {
 	if (!msg) return "";
