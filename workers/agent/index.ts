@@ -291,7 +291,7 @@ async function runZaiAgentLoop(
 				"Accept": "application/json",
 			},
 			body: JSON.stringify({
-				model: "glm-4.5-flash",
+				model: "glm-4.7-flash",
 				messages,
 				tools: ZAI_TOOLS,
 				tool_choice: "auto",
