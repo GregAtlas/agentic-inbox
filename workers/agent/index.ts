@@ -291,6 +291,19 @@ async function executeToolCall(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function parseRetryAfterMs(errText: string, fallbackMs: number): number {
+	const match = errText.match(/try again in\s+([\d.]+)\s*s/i);
+	if (match) {
+		const sec = parseFloat(match[1]);
+		if (!Number.isNaN(sec) && sec > 0 && sec < 45) {
+			return Math.ceil(sec * 1000) + 1000;
+		}
+	}
+	return fallbackMs;
+}
+
 async function callOpenAICompatWithRetry(
 	url: string,
 	apiKey: string,
@@ -299,7 +312,7 @@ async function callOpenAICompatWithRetry(
 	isZai: boolean,
 ): Promise<any> {
 	let lastErr = "";
-	const maxAttempts = isZai ? 3 : 1;
+	const maxAttempts = 3;
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		const body: any = {
 			model,
@@ -328,8 +341,11 @@ async function callOpenAICompatWithRetry(
 		}
 
 		lastErr = "HTTP " + res.status + ": " + (await res.text());
-		if (isZai && (res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
-			await sleep(attempt * 2000);
+		if ((res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+			const waitMs = isZai
+				? attempt * 2000
+				: parseRetryAfterMs(lastErr, attempt * 8000);
+			await sleep(waitMs);
 			continue;
 		}
 		throw new Error(lastErr);
@@ -375,13 +391,8 @@ async function runZaiAgentLoop(
 		if (groqKey) {
 			try {
 				data = await callOpenAICompatWithRetry(groqUrl, groqKey, "openai/gpt-oss-120b", messages, false);
-			} catch (e1) {
-				errors.push("Groq-120b: " + (e1 as Error).message);
-				try {
-					data = await callOpenAICompatWithRetry(groqUrl, groqKey, "llama-3.1-8b-instant", messages, false);
-				} catch (e2) {
-					errors.push("Groq-8b: " + (e2 as Error).message);
-				}
+			} catch (e) {
+				errors.push("Groq: " + (e as Error).message);
 			}
 		}
 
@@ -455,7 +466,6 @@ async function runZaiAgentLoop(
 		draftToolCalled,
 	};
 }
-
 
 function extractUserText(msg: any): string {
 	if (!msg) return "";
