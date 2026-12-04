@@ -3,15 +3,6 @@
 //     https://opensource.org
 
 import { AIChatAgent } from "@cloudflare/ai-chat";
-import {
-	streamText,
-	generateText,
-	convertToModelMessages,
-	stepCountIs,
-} from "ai";
-import { createGroq } from "@ai-sdk/groq";
-import { createWorkersAI } from "workers-ai-provider";
-import { z } from "zod";
 import type { EmailFull, EmailMetadata } from "../lib/schemas";
 import {
 	getMailboxStub,
@@ -29,30 +20,9 @@ import {
 	toolMoveEmail,
 	toolDiscardDraft,
 } from "../lib/tools";
-import { Folders, FOLDER_TOOL_DESCRIPTION, MOVE_FOLDER_TOOL_DESCRIPTION } from "../../shared/folders";
+import { Folders } from "../../shared/folders";
 import { createB2BucketAdapter, createBrevoEmailAdapter } from "../b2-adapter";
 import type { Env } from "../types";
-
-function getAgentModel(env: any) {
-	if (env.GROQ_API_KEY && String(env.GROQ_API_KEY).trim().length > 0) {
-		const groq = createGroq({ apiKey: String(env.GROQ_API_KEY).trim() });
-		return groq("openai/gpt-oss-120b");
-	}
-	const workersai = createWorkersAI({ binding: env.AI });
-	return workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast");
-}
-
-function defineTool(def: {
-	description: string;
-	parameters: any;
-	execute: (args: any) => Promise<any>;
-}) {
-	return {
-		description: def.description,
-		inputSchema: def.parameters,
-		execute: def.execute,
-	};
-}
 
 function getAdaptedEnv(rawEnv: any): Env {
 	return {
@@ -66,12 +36,11 @@ const DEFAULT_SYSTEM_PROMPT = [
 	"Ты — почтовый ИИ-ассистент. Ты помогаешь читать письма, искать переписки и создавать черновики ответов в папке Drafts.",
 	"",
 	"## Правила выполнения действий (СТРОГО СОБЛЮДАТЬ):",
-	"1. Выполняй шаги последовательно и НИКОГДА не вызывай один и тот же инструмент повторно для одного и того же письма.",
-	"2. Когда просят ответить на входящие письма:",
-	"   - Сначала вызови list_emails (folder: 'inbox') ОДИН раз.",
-	"   - Прочитай нужное письмо через get_email (или get_thread ОДИН раз).",
-	"   - Сразу создай черновик через draft_reply ОДИН раз для каждого письма.",
-	"   - После вызова draft_reply СРАЗУ останови вызов инструментов и напиши краткий отчёт в чат на русском языке (например: «Создан черновик ответа для ...»).",
+	"1. Выполняй шаги последовательно и НИКОГДА не вызывай draft_reply повторно для одного и того же originalEmailId.",
+	"2. Когда просят ответить на уже пришедшие входящие письма:",
+	"   - Сначала вызови list_emails (folder: 'inbox', limit: 25) ОДИН раз.",
+	"   - Для каждого нужного письма прочитай его через get_email и сразу создай черновик через draft_reply.",
+	"   - После создания всех нужных черновиков СРАЗУ останови вызов инструментов и напиши краткий отчёт в чат на русском языке (кому и по каким темам созданы черновики).",
 	"3. Когда приходит автоматическое уведомление о новом письме — вызови draft_reply ОДИН раз и заверши работу.",
 	"",
 	"## Правила текста черновика:",
@@ -97,152 +66,354 @@ async function getSystemPrompt(env: Env, mailboxId: string): Promise<string> {
 	return DEFAULT_SYSTEM_PROMPT;
 }
 
-function createEmailTools(env: Env, mailboxId: string) {
-	const draftedEmailIds = new Set<string>();
+const ZAI_TOOLS = [
+	{
+		type: "function",
+		function: {
+			name: "list_emails",
+			description: "List emails in a folder ('inbox', 'sent', 'draft', 'archive', 'trash').",
+			parameters: {
+				type: "object",
+				properties: {
+					folder: { type: "string", description: "Folder name, default 'inbox'" },
+					limit: { type: "number", description: "Max emails to return, default 25" },
+					page: { type: "number", description: "Page number, default 1" },
+				},
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "get_email",
+			description: "Get a single email with its full body content.",
+			parameters: {
+				type: "object",
+				properties: {
+					emailId: { type: "string", description: "The email ID" },
+				},
+				required: ["emailId"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "get_thread",
+			description: "Get all emails in a conversation thread.",
+			parameters: {
+				type: "object",
+				properties: {
+					threadId: { type: "string", description: "The thread_id" },
+				},
+				required: ["threadId"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "search_emails",
+			description: "Search emails matching a query across subject and body.",
+			parameters: {
+				type: "object",
+				properties: {
+					query: { type: "string", description: "Search query" },
+					folder: { type: "string", description: "Optional folder" },
+				},
+				required: ["query"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "draft_email",
+			description: "Draft a new email and save it to Drafts. Plain text only.",
+			parameters: {
+				type: "object",
+				properties: {
+					to: { type: "string", description: "Recipient email" },
+					subject: { type: "string", description: "Subject" },
+					body: { type: "string", description: "Plain text body" },
+				},
+				required: ["to", "subject", "body"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "draft_reply",
+			description: "Draft a reply to an existing email and save it to Drafts. Plain text only.",
+			parameters: {
+				type: "object",
+				properties: {
+					originalEmailId: { type: "string", description: "ID of email being replied to" },
+					to: { type: "string", description: "Recipient email" },
+					subject: { type: "string", description: "Subject (usually Re: ...)" },
+					body: { type: "string", description: "Plain text reply body" },
+				},
+				required: ["originalEmailId", "to", "subject", "body"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "mark_email_read",
+			description: "Mark an email as read or unread.",
+			parameters: {
+				type: "object",
+				properties: {
+					emailId: { type: "string" },
+					read: { type: "boolean" },
+				},
+				required: ["emailId", "read"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "move_email",
+			description: "Move an email to a folder (inbox, sent, draft, archive, trash).",
+			parameters: {
+				type: "object",
+				properties: {
+					emailId: { type: "string" },
+					folderId: { type: "string" },
+				},
+				required: ["emailId", "folderId"],
+			},
+		},
+	},
+	{
+		type: "function",
+		function: {
+			name: "discard_draft",
+			description: "Delete a draft email.",
+			parameters: {
+				type: "object",
+				properties: {
+					draftId: { type: "string" },
+				},
+				required: ["draftId"],
+			},
+		},
+	},
+];
+
+async function executeToolCall(
+	env: Env,
+	mailboxId: string,
+	name: string,
+	args: any,
+	draftedIds: Set<string>,
+): Promise<unknown> {
+	switch (name) {
+		case "list_emails":
+			return toolListEmails(env, mailboxId, {
+				folder: args.folder || Folders.INBOX,
+				limit: Number(args.limit || 25),
+				page: Number(args.page || 1),
+			});
+		case "get_email":
+			return toolGetEmail(env, mailboxId, String(args.emailId));
+		case "get_thread":
+			return toolGetThread(env, mailboxId, String(args.threadId));
+		case "search_emails":
+			return toolSearchEmails(env, mailboxId, {
+				query: String(args.query || ""),
+				folder: args.folder,
+			});
+		case "draft_email":
+			return toolDraftEmail(env, mailboxId, {
+				to: String(args.to),
+				subject: String(args.subject),
+				body: String(args.body),
+				isPlainText: true,
+			});
+		case "draft_reply": {
+			const origId = String(args.originalEmailId);
+			if (draftedIds.has(origId)) {
+				return { status: "already_drafted", message: "Черновик для этого письма уже создан. Переходи к следующему письму или заверши отчёт." };
+			}
+			draftedIds.add(origId);
+			return toolDraftReply(env, mailboxId, {
+				originalEmailId: origId,
+				to: String(args.to),
+				subject: String(args.subject),
+				body: String(args.body),
+				isPlainText: true,
+				runVerifyDraft: false,
+			});
+		}
+		case "mark_email_read":
+			return toolMarkEmailRead(env, mailboxId, String(args.emailId), Boolean(args.read));
+		case "move_email":
+			return toolMoveEmail(env, mailboxId, String(args.emailId), String(args.folderId));
+		case "discard_draft":
+			return toolDiscardDraft(env, mailboxId, String(args.draftId));
+		default:
+			return { error: "Unknown tool: " + name };
+	}
+}
+
+async function runZaiAgentLoop(
+	env: any,
+	mailboxId: string,
+	userPrompt: string,
+): Promise<{ text: string; draftToolCalled: boolean }> {
+	const apiKey = String(env.ZAI_API_KEY || env.GROQ_API_KEY || "").trim();
+	if (!apiKey) {
+		throw new Error("Не задан секрет ZAI_API_KEY в настройках Cloudflare Workers.");
+	}
+
+	const systemPrompt = await getSystemPrompt(env, mailboxId);
+	const draftedIds = new Set<string>();
+	let draftToolCalled = false;
+
+	const messages: any[] = [
+		{ role: "system", content: systemPrompt },
+		{ role: "user", content: userPrompt },
+	];
+
+	const zaiHost = ["api", "z", "ai"].join(".");
+	const zaiUrl = "https://" + zaiHost + "/api/paas/v4/chat/completions";
+
+	for (let step = 0; step < 12; step++) {
+		const res = await fetch(zaiUrl, {
+			method: "POST",
+			headers: {
+				"Authorization": "Bearer " + apiKey,
+				"Content-Type": "application/json",
+				"Accept": "application/json",
+			},
+			body: JSON.stringify({
+				model: "glm-4.5-flash",
+				messages,
+				tools: ZAI_TOOLS,
+				tool_choice: "auto",
+				temperature: 0.3,
+				max_tokens: 2048,
+				thinking: { type: "disabled" },
+			}),
+		});
+
+		if (!res.ok) {
+			const errText = await res.text();
+			throw new Error("Ошибка Z.ai API (" + res.status + "): " + errText);
+		}
+
+		const data = (await res.json()) as any;
+		const msg = data.choices?.[0]?.message;
+		if (!msg) {
+			throw new Error("Пустой ответ от Z.ai API");
+		}
+
+		messages.push(msg);
+
+		const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+		if (toolCalls.length === 0) {
+			return {
+				text: String(msg.content || "Готово!").trim(),
+				draftToolCalled,
+			};
+		}
+
+		for (const tc of toolCalls) {
+			const fnName = tc.function?.name || "";
+			let parsedArgs: any = {};
+			try {
+				parsedArgs = JSON.parse(tc.function?.arguments || "{}");
+			} catch {
+				parsedArgs = {};
+			}
+
+			if (fnName === "draft_reply" || fnName === "draft_email") {
+				draftToolCalled = true;
+			}
+
+			let toolResult: unknown;
+			try {
+				toolResult = await executeToolCall(env, mailboxId, fnName, parsedArgs, draftedIds);
+			} catch (e) {
+				toolResult = { error: (e as Error).message };
+			}
+
+			messages.push({
+				role: "tool",
+				tool_call_id: tc.id,
+				content: JSON.stringify(toolResult ?? { ok: true }),
+			});
+		}
+	}
 
 	return {
-		list_emails: defineTool({
-			description:
-				"List emails in a folder. Returns email metadata (id, subject, sender, recipient, date, read/starred status, thread_id). Use folder='inbox' for received emails, 'sent' for sent emails.",
-			parameters: z.object({
-				folder: z.string().default(Folders.INBOX).describe(FOLDER_TOOL_DESCRIPTION),
-				limit: z.number().default(20).describe("Maximum number of emails to return"),
-				page: z.number().default(1).describe("Page number for pagination"),
-			}),
-			execute: async ({ folder, limit, page }) => {
-				return toolListEmails(env, mailboxId, { folder, limit, page });
-			},
-		}),
-
-		get_email: defineTool({
-			description:
-				"Get a single email with its full body content and attachments. Use this to read the actual content of an email.",
-			parameters: z.object({
-				emailId: z.string().describe("The email ID to retrieve"),
-			}),
-			execute: async ({ emailId }) => {
-				return toolGetEmail(env, mailboxId, emailId);
-			},
-		}),
-
-		get_thread: defineTool({
-			description:
-				"Get all emails in a conversation thread. This is essential for understanding the full context of a conversation before drafting a response.",
-			parameters: z.object({
-				threadId: z.string().describe("The thread_id to retrieve all messages for."),
-			}),
-			execute: async ({ threadId }) => {
-				return toolGetThread(env, mailboxId, threadId);
-			},
-		}),
-
-		search_emails: defineTool({
-			description: "Search for emails matching a query across subject and body fields.",
-			parameters: z.object({
-				query: z.string().describe("Search query to match against subject and body"),
-				folder: z.string().optional().describe("Optional folder to restrict search to"),
-			}),
-			execute: async ({ query, folder }) => {
-				return toolSearchEmails(env, mailboxId, { query, folder });
-			},
-		}),
-
-		draft_email: defineTool({
-			description:
-				"Draft a new email (not a reply) and save it to the Drafts folder. Write the body as plain text — no HTML tags.",
-			parameters: z.object({
-				to: z.string().email().describe("Recipient email address"),
-				subject: z.string().describe("Subject line"),
-				body: z.string().describe("The plain text body of the email."),
-			}),
-			execute: async ({ to, subject, body }) => {
-				return toolDraftEmail(env, mailboxId, { to, subject, body, isPlainText: true });
-			},
-		}),
-
-		draft_reply: defineTool({
-			description:
-				"Draft a reply to an existing email and save it to the Drafts folder. Write the body as plain text — no HTML tags.",
-			parameters: z.object({
-				originalEmailId: z.string().describe("The ID of the email being replied to"),
-				to: z.string().email().describe("Recipient email address"),
-				subject: z.string().describe("Subject line (usually 'Re: ...')"),
-				body: z.string().describe("The plain text body of the reply."),
-			}),
-			execute: async ({ originalEmailId, to, subject, body }) => {
-				if (draftedEmailIds.has(originalEmailId)) {
-					return { status: "already_drafted", message: "Черновик для этого письма уже создан. Заверши ответ пользователю." };
-				}
-				draftedEmailIds.add(originalEmailId);
-				return toolDraftReply(env, mailboxId, {
-					originalEmailId,
-					to,
-					subject,
-					body,
-					isPlainText: true,
-					runVerifyDraft: false,
-				});
-			},
-		}),
-
-		mark_email_read: defineTool({
-			description: "Mark an email as read or unread.",
-			parameters: z.object({
-				emailId: z.string().describe("The email ID"),
-				read: z.boolean().describe("true to mark as read, false for unread"),
-			}),
-			execute: async ({ emailId, read }) => {
-				return toolMarkEmailRead(env, mailboxId, emailId, read);
-			},
-		}),
-
-		move_email: defineTool({
-			description: "Move an email to a different folder (inbox, sent, draft, archive, trash).",
-			parameters: z.object({
-				emailId: z.string().describe("The email ID"),
-				folderId: z.string().describe(MOVE_FOLDER_TOOL_DESCRIPTION),
-			}),
-			execute: async ({ emailId, folderId }) => {
-				return toolMoveEmail(env, mailboxId, emailId, folderId);
-			},
-		}),
-
-		discard_draft: defineTool({
-			description: "Delete a draft email.",
-			parameters: z.object({
-				draftId: z.string().describe("The ID of the draft to delete"),
-			}),
-			execute: async ({ draftId }) => {
-				return toolDiscardDraft(env, mailboxId, draftId);
-			},
-		}),
+		text: draftToolCalled
+			? "Создано черновиков: " + draftedIds.size + ". Проверьте папку Drafts."
+			: "Запрос обработан.",
+		draftToolCalled,
 	};
 }
 
-export class EmailAgent extends AIChatAgent<any> {
+function extractUserText(msg: any): string {
+	if (!msg) return "";
+	if (typeof msg.content === "string" && msg.content.trim()) return msg.content.trim();
+	if (Array.isArray(msg.parts)) {
+		return msg.parts
+			.filter((p: any) => p.type === "text" && typeof p.text === "string")
+			.map((p: any) => p.text)
+			.join("\n")
+			.trim();
+	}
+	return "";
+}
+
+function buildUIStreamResponse(text: string): Response {
+	return new Response(text, {
+		headers: {
+			"Content-Type": "text/plain; charset=utf-8",
+		},
+	});
+}
+
+export class EmailAgent extends AIChatAgent {
 	async onChatMessage(onFinish: any) {
 		const env = getAdaptedEnv(this.env);
 		const mailboxId = this.name;
-		const model = getAgentModel(env);
-		const tools = createEmailTools(env, mailboxId);
-		const systemPrompt = await getSystemPrompt(env, mailboxId);
+		const lastUserMsg = [...this.messages].reverse().find((m: any) => m.role === "user");
+		const prompt = extractUserText(lastUserMsg) || "Покажи последние входящие письма";
 
-		const result = streamText({
-			model,
-			system: systemPrompt,
-			messages: await convertToModelMessages(this.messages.slice(-2)),
-			tools,
-			stopWhen: stepCountIs(5),
-			onFinish,
-			onError: ({ error }: any) => {
-				console.error("CHAT AI ERROR:", error?.message, error?.responseBody || JSON.stringify(error));
-			},
-		});
+		let replyText = "";
+		try {
+			const res = await runZaiAgentLoop(env, mailboxId, prompt);
+			replyText = res.text;
+		} catch (e) {
+			replyText = "Ошибка агента: " + (e as Error).message;
+			console.error("CHAT ZAI ERROR:", replyText);
+		}
 
-		return result.toUIMessageStreamResponse();
+		const assistantMsg = {
+			id: crypto.randomUUID(),
+			role: "assistant" as const,
+			content: replyText,
+			createdAt: new Date(),
+			parts: [{ type: "text" as const, text: replyText }],
+		};
+
+		await this.persistMessages([...this.messages, assistantMsg]);
+		if (typeof onFinish === "function") {
+			try {
+				await onFinish({ text: replyText });
+			} catch {}
+		}
+
+		return buildUIStreamResponse(replyText);
 	}
 
-	async onRequest(request: Request) {
+	async onRequest(request: Request): Promise<Response> {
 		const url = new URL(request.url);
 		if (url.pathname === "/onNewEmail" && request.method === "POST") {
 			try {
@@ -276,9 +447,6 @@ export class EmailAgent extends AIChatAgent<any> {
 		threadId: string;
 	}) {
 		const env = getAdaptedEnv(this.env);
-		const model = getAgentModel(env);
-		const tools = createEmailTools(env, emailData.mailboxId);
-		const systemPrompt = await getSystemPrompt(env, emailData.mailboxId);
 		const stub = getMailboxStub(env, emailData.mailboxId);
 		let emailBody = "";
 		let threadContext = "";
@@ -306,49 +474,33 @@ export class EmailAgent extends AIChatAgent<any> {
 		}
 
 		let autoPrompt = [
-			"A new email just arrived. Draft an appropriate response using draft_reply.",
-			"Email details:",
-			"- Mailbox: " + emailData.mailboxId,
+			"Поступило новое входящее письмо. Создай черновик ответа через инструмент draft_reply.",
+			"Данные письма:",
+			"- Почтовый ящик: " + emailData.mailboxId,
 			"- Email ID: " + emailData.emailId,
-			"- From: " + emailData.sender,
-			"- Subject: " + emailData.subject,
+			"- От кого: " + emailData.sender,
+			"- Тема: " + emailData.subject,
 			"- Thread ID: " + emailData.threadId,
-			"Email body:",
-			emailBody || "(could not pre-read - use get_email to read it)",
+			"Текст письма:",
+			emailBody || "(не удалось прочитать заранее — вызови get_email)",
 		].join("\n");
 
 		if (threadContext) {
-			autoPrompt += "\n\nFull thread history (" + emailData.threadId + "):\n" + threadContext;
+			autoPrompt += "\n\nИстория переписки (" + emailData.threadId + "):\n" + threadContext;
 		}
-		autoPrompt += "\n\nBased on the email content above, draft a reply using draft_reply.";
+		autoPrompt += "\n\nНа основе содержания письма создай черновик ответа через draft_reply.";
 
-		const messages = [
-			{
-				role: "user" as const,
-				content: autoPrompt,
-				parts: [{ type: "text" as const, text: autoPrompt }],
-				createdAt: new Date(),
-			},
-		];
 		try {
-			const result = await generateText({
-				model,
-				system: systemPrompt,
-				messages: await convertToModelMessages(messages),
-				tools,
-				stopWhen: stepCountIs(5),
-			});
-			const draftToolCalled = result.steps.some((step) =>
-				step.toolCalls.some((tc) => tc.toolName === "draft_reply" || tc.toolName === "draft_email"),
-			);
-			console.log("AUTO-DRAFT RESULT (GROQ):", {
+			const res = await runZaiAgentLoop(env, emailData.mailboxId, autoPrompt);
+			console.log("AUTO-DRAFT RESULT (Z.AI):", {
 				mailboxId: emailData.mailboxId,
 				emailId: emailData.emailId,
-				draftToolCalled,
-				textLen: result.text?.length || 0,
+				draftToolCalled: res.draftToolCalled,
+				textLen: res.text.length,
 			});
-			if (!draftToolCalled && result.text.trim()) {
-				const sanitizedText = result.text.trim();
+
+			if (!res.draftToolCalled && res.text.trim()) {
+				const sanitizedText = res.text.trim();
 				const draftId = crypto.randomUUID();
 				const draftStub = getMailboxStub(env, emailData.mailboxId);
 				const reSubject = emailData.subject.startsWith("Re:")
@@ -373,9 +525,9 @@ export class EmailAgent extends AIChatAgent<any> {
 				);
 			}
 
-			const assistantText = draftToolCalled
+			const assistantText = res.draftToolCalled
 				? "Создан черновик ответа для " + emailData.sender + "."
-				: result.text;
+				: res.text;
 
 			const userTriggerText = "[Auto-triggered] Новое письмо от " + emailData.sender + ': "' + emailData.subject + '"';
 
@@ -398,7 +550,7 @@ export class EmailAgent extends AIChatAgent<any> {
 
 			await this.persistMessages([...this.messages, ...newMessages]);
 
-			return { status: "draft_generated", draftToolCalled };
+			return { status: "draft_generated", draftToolCalled: res.draftToolCalled };
 		} catch (e) {
 			console.error("Auto-draft failed:", (e as Error).message, (e as Error).stack);
 			return { status: "error", error: (e as Error).message };
