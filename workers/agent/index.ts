@@ -260,41 +260,52 @@ async function executeToolCall(
 	}
 }
 
-async function callChatCompletion(
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function callOpenAICompatWithRetry(
 	url: string,
 	apiKey: string,
 	model: string,
 	messages: any[],
 	isZai: boolean,
 ): Promise<any> {
-	const body: any = {
-		model,
-		messages,
-		tools: ZAI_TOOLS,
-		tool_choice: "auto",
-		temperature: 0.3,
-		max_tokens: 2048,
-	};
-	if (isZai) {
-		body.thinking = { type: "disabled" };
+	let lastErr = "";
+	const maxAttempts = isZai ? 3 : 1;
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		const body: any = {
+			model,
+			messages,
+			tools: ZAI_TOOLS,
+			tool_choice: "auto",
+			temperature: 0.3,
+			max_tokens: 2048,
+		};
+		if (isZai) {
+			body.thinking = { type: "disabled" };
+		}
+
+		const res = await fetch(url, {
+			method: "POST",
+			headers: {
+				"Authorization": "Bearer " + apiKey,
+				"Content-Type": "application/json",
+				"Accept": "application/json",
+			},
+			body: JSON.stringify(body),
+		});
+
+		if (res.ok) {
+			return res.json();
+		}
+
+		lastErr = "HTTP " + res.status + ": " + (await res.text());
+		if (isZai && (res.status === 429 || res.status >= 500) && attempt < maxAttempts) {
+			await sleep(attempt * 2000);
+			continue;
+		}
+		throw new Error(lastErr);
 	}
-
-	const res = await fetch(url, {
-		method: "POST",
-		headers: {
-			"Authorization": "Bearer " + apiKey,
-			"Content-Type": "application/json",
-			"Accept": "application/json",
-		},
-		body: JSON.stringify(body),
-	});
-
-	if (!res.ok) {
-		const errText = await res.text();
-		throw new Error("HTTP " + res.status + ": " + errText);
-	}
-
-	return res.json();
+	throw new Error(lastErr);
 }
 
 async function runZaiAgentLoop(
@@ -302,12 +313,16 @@ async function runZaiAgentLoop(
 	mailboxId: string,
 	userPrompt: string,
 ): Promise<{ text: string; draftToolCalled: boolean }> {
+	const groqKey = String(env.GROQ_API_KEY || "").trim();
 	const geminiKey = String(env.GEMINI_API_KEY || "").trim();
-	const zaiKey = String(env.ZAI_API_KEY || env.GROQ_API_KEY || "").trim();
+	const zaiKey = String(env.ZAI_API_KEY || "").trim();
 
-	if (!geminiKey && !zaiKey) {
-		throw new Error("Не задан ни GEMINI_API_KEY, ни ZAI_API_KEY в настройках Cloudflare Workers.");
+	if (!groqKey && !geminiKey && !zaiKey) {
+		throw new Error("Не задан ни один ключ (GROQ_API_KEY, GEMINI_API_KEY, ZAI_API_KEY) в настройках Cloudflare Workers.");
 	}
+
+	const groqHost = ["api", "groq", "com"].join(".");
+	const groqUrl = "https://" + groqHost + "/openai/v1/chat/completions";
 
 	const geminiHost = ["generativelanguage", "googleapis", "com"].join(".");
 	const geminiUrl = "https://" + geminiHost + "/v1beta/openai/chat/completions";
@@ -326,18 +341,36 @@ async function runZaiAgentLoop(
 
 	for (let step = 0; step < 12; step++) {
 		let data: any = null;
+		const errors: string[] = [];
 
-		if (geminiKey) {
+		if (groqKey) {
 			try {
-				data = await callChatCompletion(geminiUrl, geminiKey, "gemini-2.5-flash", messages, false);
-			} catch (geminiErr) {
-				console.warn("Gemini failed, trying fallback:", (geminiErr as Error).message);
-				if (!zaiKey) throw geminiErr;
+				data = await callOpenAICompatWithRetry(groqUrl, groqKey, "openai/gpt-oss-120b", messages, false);
+			} catch (e) {
+				errors.push("Groq: " + (e as Error).message);
+				console.warn("Groq failed, trying Gemini:", (e as Error).message);
+			}
+		}
+
+		if (!data && geminiKey) {
+			try {
+				data = await callOpenAICompatWithRetry(geminiUrl, geminiKey, "gemini-2.5-flash", messages, false);
+			} catch (e) {
+				errors.push("Gemini: " + (e as Error).message);
+				console.warn("Gemini failed, trying Z.ai:", (e as Error).message);
 			}
 		}
 
 		if (!data && zaiKey) {
-			data = await callChatCompletion(zaiUrl, zaiKey, "glm-4.7-flash", messages, true);
+			try {
+				data = await callOpenAICompatWithRetry(zaiUrl, zaiKey, "glm-4.7-flash", messages, true);
+			} catch (e) {
+				errors.push("Z.ai: " + (e as Error).message);
+			}
+		}
+
+		if (!data) {
+			throw new Error(errors.join(" | "));
 		}
 
 		const msg = data?.choices?.[0]?.message;
@@ -390,6 +423,8 @@ async function runZaiAgentLoop(
 		draftToolCalled,
 	};
 }
+
+
 
 
 function extractUserText(msg: any): string {
