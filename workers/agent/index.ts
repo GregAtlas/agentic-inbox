@@ -424,9 +424,6 @@ async function runZaiAgentLoop(
 	};
 }
 
-
-
-
 function extractUserText(msg: any): string {
 	if (!msg) return "";
 	if (typeof msg.content === "string" && msg.content.trim()) return msg.content.trim();
