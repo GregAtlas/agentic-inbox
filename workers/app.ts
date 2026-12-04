@@ -104,9 +104,16 @@ app.all("/mcp/*", async (c) => {
 // Mount the API routes
 app.route("/", apiApp);
 
-// Agent WebSocket routing
+// Agent WebSocket routing (pinned to US Western North America)
 app.all("/agents/*", async (c) => {
-	const response = await routeAgentRequest(c.req.raw, c.env);
+	const url = new URL(c.req.url);
+	const parts = url.pathname.split("/");
+	if (parts.length >= 4 && parts[2] === "email-agent" && parts[3] && !parts[3].endsWith(":us")) {
+		parts[3] = parts[3] + ":us";
+		url.pathname = parts.join("/");
+	}
+	const usReq = new Request(url.toString(), c.req.raw);
+	const response = await routeAgentRequest(usReq, c.env, { locationHint: "wnam" } as any);
 	if (response) return response;
 	return c.text("Agent not found", 404);
 });
