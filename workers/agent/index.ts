@@ -416,7 +416,7 @@ function buildUIStreamResponse(text: string): Response {
 export class EmailAgent extends AIChatAgent {
 	async onChatMessage(onFinish: any) {
 		const env = getAdaptedEnv(this.env);
-		const mailboxId = this.name;
+		const mailboxId = this.name.replace(/:us$/, "");
 		const lastUserMsg = [...this.messages].reverse().find((m: any) => m.role === "user");
 		const prompt = extractUserText(lastUserMsg) || "Покажи последние входящие письма";
 
