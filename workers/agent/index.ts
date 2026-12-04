@@ -260,15 +260,60 @@ async function executeToolCall(
 	}
 }
 
+async function callChatCompletion(
+	url: string,
+	apiKey: string,
+	model: string,
+	messages: any[],
+	isZai: boolean,
+): Promise<any> {
+	const body: any = {
+		model,
+		messages,
+		tools: ZAI_TOOLS,
+		tool_choice: "auto",
+		temperature: 0.3,
+		max_tokens: 2048,
+	};
+	if (isZai) {
+		body.thinking = { type: "disabled" };
+	}
+
+	const res = await fetch(url, {
+		method: "POST",
+		headers: {
+			"Authorization": "Bearer " + apiKey,
+			"Content-Type": "application/json",
+			"Accept": "application/json",
+		},
+		body: JSON.stringify(body),
+	});
+
+	if (!res.ok) {
+		const errText = await res.text();
+		throw new Error("HTTP " + res.status + ": " + errText);
+	}
+
+	return res.json();
+}
+
 async function runZaiAgentLoop(
 	env: any,
 	mailboxId: string,
 	userPrompt: string,
 ): Promise<{ text: string; draftToolCalled: boolean }> {
-	const apiKey = String(env.ZAI_API_KEY || env.GROQ_API_KEY || "").trim();
-	if (!apiKey) {
-		throw new Error("Не задан секрет ZAI_API_KEY в настройках Cloudflare Workers.");
+	const geminiKey = String(env.GEMINI_API_KEY || "").trim();
+	const zaiKey = String(env.ZAI_API_KEY || env.GROQ_API_KEY || "").trim();
+
+	if (!geminiKey && !zaiKey) {
+		throw new Error("Не задан ни GEMINI_API_KEY, ни ZAI_API_KEY в настройках Cloudflare Workers.");
 	}
+
+	const geminiHost = ["generativelanguage", "googleapis", "com"].join(".");
+	const geminiUrl = "https://" + geminiHost + "/v1beta/openai/chat/completions";
+
+	const zaiHost = ["api", "z", "ai"].join(".");
+	const zaiUrl = "https://" + zaiHost + "/api/paas/v4/chat/completions";
 
 	const systemPrompt = await getSystemPrompt(env, mailboxId);
 	const draftedIds = new Set<string>();
@@ -279,37 +324,25 @@ async function runZaiAgentLoop(
 		{ role: "user", content: userPrompt },
 	];
 
-	const zaiHost = ["api", "z", "ai"].join(".");
-	const zaiUrl = "https://" + zaiHost + "/api/paas/v4/chat/completions";
-
 	for (let step = 0; step < 12; step++) {
-		const res = await fetch(zaiUrl, {
-			method: "POST",
-			headers: {
-				"Authorization": "Bearer " + apiKey,
-				"Content-Type": "application/json",
-				"Accept": "application/json",
-			},
-			body: JSON.stringify({
-				model: "glm-4.7-flash",
-				messages,
-				tools: ZAI_TOOLS,
-				tool_choice: "auto",
-				temperature: 0.3,
-				max_tokens: 2048,
-				thinking: { type: "disabled" },
-			}),
-		});
+		let data: any = null;
 
-		if (!res.ok) {
-			const errText = await res.text();
-			throw new Error("Ошибка Z.ai API (" + res.status + "): " + errText);
+		if (geminiKey) {
+			try {
+				data = await callChatCompletion(geminiUrl, geminiKey, "gemini-2.5-flash", messages, false);
+			} catch (geminiErr) {
+				console.warn("Gemini failed, trying fallback:", (geminiErr as Error).message);
+				if (!zaiKey) throw geminiErr;
+			}
 		}
 
-		const data = (await res.json()) as any;
-		const msg = data.choices?.[0]?.message;
+		if (!data && zaiKey) {
+			data = await callChatCompletion(zaiUrl, zaiKey, "glm-4.7-flash", messages, true);
+		}
+
+		const msg = data?.choices?.[0]?.message;
 		if (!msg) {
-			throw new Error("Пустой ответ от Z.ai API");
+			throw new Error("Пустой ответ от LLM API");
 		}
 
 		messages.push(msg);
@@ -357,6 +390,7 @@ async function runZaiAgentLoop(
 		draftToolCalled,
 	};
 }
+
 
 function extractUserText(msg: any): string {
 	if (!msg) return "";
