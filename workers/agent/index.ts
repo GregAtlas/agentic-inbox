@@ -511,8 +511,9 @@ export class EmailAgent extends AIChatAgent {
 			createdAt: new Date(),
 			parts: [{ type: "text" as const, text: replyText }],
 		};
-
-		await this.persistMessages([...this.messages, assistantMsg]);
+		
+        //Причина дублирования ответа в чате
+		//await this.persistMessages([...this.messages, assistantMsg]); 
 		if (typeof onFinish === "function") {
 			try {
 				await onFinish({ text: replyText });
