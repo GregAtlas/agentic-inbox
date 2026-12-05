@@ -291,8 +291,6 @@ async function executeToolCall(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function parseRetryAfterMs(errText: string, fallbackMs: number): number {
 	const match = errText.match(/try again in\s+([\d.]+)\s*s/i);
 	if (match) {
